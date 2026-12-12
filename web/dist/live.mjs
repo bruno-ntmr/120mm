@@ -1,5 +1,5 @@
 import {t,locale} from './i18n.mjs';
-import {UUID,bounded,hex} from './protocol.mjs';
+import {UUID,bounded,delay,hex} from './protocol.mjs';
 export const STREAM='8858eb40-aee8-11e1-bb67-0002a5d5c51b';
 export function decodeStream(raw){
   if(raw.length<3||raw[0]!==raw.length||raw.reduce((a,b)=>a^b,0))throw Error(t('Повреждён пакет наблюдения'));
@@ -14,7 +14,7 @@ export function decodeStream(raw){
 }
 // Passive subscription: no authentication, memory session or control commands.
 // Resolves only after stop; disconnect/setup failures reject and always clean up.
-export async function observe(device,{signal,onEvent=()=>{},onState=()=>{},log=()=>{},staleMs=5000,tickMs=1000,timeout=20000}={}){
+export async function observe(device,{signal,onEvent=()=>{},onState=()=>{},log=()=>{},staleMs=5000,tickMs=1000,timeout=20000,subscribeDelayMs=150}={}){
   let characteristic,listener,timer,finished=false,lastPacket=Date.now(),stale=false,ready=false;
   let resolveDone,rejectDone,stage=t('Bluetooth-соединение');
   const done=new Promise((resolve,reject)=>{resolveDone=resolve;rejectDone=reject;});done.catch(()=>{});
@@ -46,6 +46,7 @@ export async function observe(device,{signal,onEvent=()=>{},onState=()=>{},log=(
     await step(characteristic.startNotifications());
     // Match the physically verified Python session: STREAM, RX, then UNLOCK.
     for(const [id,label] of [[UUID.rx,'RX'],[UUID.unlock,'UNLOCK']]){
+      if(subscribeDelayMs>0)await step(delay(subscribeDelayMs));
       stage=t('Подписка ')+label;log(stage);
       const channel=await step(service.getCharacteristic(id));
       await step(channel.startNotifications());

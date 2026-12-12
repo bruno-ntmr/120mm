@@ -10,17 +10,20 @@ function setup(){
   async requestDevice(o){calls.push(['select',o]);return {deviceId:'AA:BB:CC:DD:EE:FF',name:'X1-G'};},
   async isBonded(){return false;},async createBond(id,o){calls.push(['bond',id,o]);},
   async connect(id,cb){calls.push(['connect']);this.disconnected=cb;},async disconnect(){calls.push(['disconnect']);},
+  async discoverServices(id){calls.push(['discoverServices',id]);},
   async read(id,service,char){calls.push(['read',char]);return new DataView(Uint8Array.from([1,2]).buffer);},
   async writeWithoutResponse(id,service,char,v){calls.push(['write',[...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)]]);},
   async startNotifications(id,service,char,cb){calls.push(['notify',char]);this.notify=cb;}
  };
- return {ble,calls,storage,adapter:createBluetoothAdapter(ble,{storage})};
+ return {ble,calls,storage,adapter:createBluetoothAdapter(ble,{storage,cooldownMs:0,settleMs:0})};
 }
 const select=adapter=>adapter.requestDevice({filters:[{services:[UUID.service]}]});
-test('native selection filters FE4A and creates OS bond, reads UUID aliases, preserves byte slices',async()=>{
+test('native selection filters FE4A and creates OS bond over active LE connection, reads UUID aliases, preserves byte slices',async()=>{
  const {adapter,ble,calls}=setup(),d=await select(adapter);
- assert.deepEqual(calls[1],['select',{services:[UUID.service]}]);assert.equal(calls[2][0],'bond');
+ assert.deepEqual(calls[1],['select',{services:[UUID.service]}]);assert.ok(!calls.some(c=>c[0]==='bond'));
  const g=await d.gatt.connect(),info=await g.getPrimaryService(UUID.info);
+ const connectIndex=calls.findIndex(c=>c[0]==='connect'),bondIndex=calls.findIndex(c=>c[0]==='bond'),discoverIndex=calls.findIndex(c=>c[0]==='discoverServices');
+ assert.ok(connectIndex!==-1&&bondIndex>connectIndex&&discoverIndex>bondIndex);
  await (await info.getCharacteristic('model_number_string')).readValue();
  assert.ok(calls.some(c=>c[1]==='00002a24-0000-1000-8000-00805f9b34fb'));
  const tx=await (await g.getPrimaryService(UUID.service)).getCharacteristic(UUID.tx);
@@ -70,9 +73,78 @@ test('shared observation works through native GATT and decodes a synthetic resul
 
 test('saved device connects without a picker after a cold start; Bluetooth readiness can retry',async()=>{
  const {adapter,storage,ble,calls}=setup();storage.setItem('x1g-device-id','AA:BB:CC:DD:EE:FF');
+ ble.isBonded=async()=>true;
  let attempt=0;ble.initialize=async()=>{if(!attempt++)throw Error('Bluetooth unavailable');};
  const [device]=await adapter.getDevices();assert.ok(device);
  await assert.rejects(device.gatt.connect(),/unavailable/);
  await device.gatt.connect();assert.equal(device.gatt.connected,true);
  assert.ok(!calls.some(c=>c[0]==='select'||c[0]==='bond'));
+});
+
+test('saved device re-bonds over active LE connection and refreshes cache when OS drops bond',async()=>{
+ const {adapter,storage,calls}=setup();storage.setItem('x1g-device-id','AA:BB:CC:DD:EE:FF');
+ const [device]=await adapter.getDevices();
+ await device.gatt.connect();
+ const connectIndex=calls.findIndex(c=>c[0]==='connect'),bondIndex=calls.findIndex(c=>c[0]==='bond'),discoverIndex=calls.findIndex(c=>c[0]==='discoverServices');
+ assert.ok(connectIndex!==-1&&bondIndex>connectIndex&&discoverIndex>bondIndex);
+});
+
+test('failed native disconnect does not poison subsequent connect',async()=>{
+ const {adapter,ble,calls}=setup(),d=await select(adapter);
+ ble.isBonded=async()=>true;
+ await d.gatt.connect();
+ ble.disconnect=async()=>{calls.push(['disconnect']);throw Error('Disconnection timeout.');};
+ d.gatt.disconnect();
+ await d.gatt.connect();
+ assert.equal(d.gatt.connected,true);
+ assert.equal(calls.filter(c=>c[0]==='connect').length,2);
+});
+
+test('disconnect during in-flight connect cancels it without breaking the next connect',async()=>{
+ const {adapter,ble}=setup(),d=await select(adapter);
+ ble.isBonded=async()=>true;
+ let resolveFirst,call=0;
+ ble.connect=(id,cb)=>{
+  call++;
+  if(call===1)return new Promise(r=>resolveFirst=r);
+  ble.disconnected=cb;return Promise.resolve();
+ };
+ const first=d.gatt.connect();
+ await new Promise(r=>setImmediate(r));
+ d.gatt.disconnect();
+ const second=d.gatt.connect();
+ resolveFirst();
+ await assert.rejects(first,e=>e.message.includes(t('Подключение отменено')));
+ await second;
+ assert.equal(d.gatt.connected,true);
+ assert.equal(call,2);
+});
+
+test('transient bonded reconnect failure cleans up, retries once, and refreshes GATT cache',async()=>{
+ const {adapter,ble,calls}=setup(),d=await select(adapter);
+ ble.isBonded=async()=>true;
+ let attempt=0;
+ ble.connect=async(id,cb)=>{
+  calls.push(['connect']);
+  if(!attempt++)throw Error('Connection failed with status 22 (GATT_CONN_TERMINATE_LOCAL_HOST).');
+  ble.disconnected=cb;
+ };
+ await d.gatt.connect();
+ assert.equal(d.gatt.connected,true);
+ assert.deepEqual(calls.filter(c=>['connect','disconnect','discoverServices'].includes(c[0])),[
+  ['connect'],['disconnect'],['connect'],['discoverServices','AA:BB:CC:DD:EE:FF']
+ ]);
+});
+
+test('GATT operation failure marks device for cache refresh on next reconnect',async()=>{
+ const {adapter,ble,calls}=setup(),d=await select(adapter);
+ ble.isBonded=async()=>true;
+ const g=await d.gatt.connect();
+ assert.ok(!calls.some(c=>c[0]==='discoverServices'));
+ ble.read=async()=>{throw Error('Reading characteristic failed.');};
+ const info=await g.getPrimaryService(UUID.info);
+ await assert.rejects((await info.getCharacteristic('model_number_string')).readValue(),/Reading characteristic failed/);
+ d.gatt.disconnect();
+ await d.gatt.connect();
+ assert.deepEqual(calls.filter(c=>c[0]==='discoverServices'),[['discoverServices','AA:BB:CC:DD:EE:FF']]);
 });

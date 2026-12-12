@@ -182,7 +182,7 @@ async function sync(register=false,afterMeasurement=false){
     const result=await synchronize(device,{register,previous:journal.checkpoint(device.id),log,progress:(s,n)=>{log(s);$('progress').value=n;$('sync-percent').textContent=`${Math.round(n)}%`;},save:data=>{added+=journal.save(data,personForSync);saved=true;selectedSource=data.device;render();},saveBackup:data=>journal.backup(device.name||device.id,data)});
     journal.completed(device.id,result.checkpoint);autoErrors=0;message(register?t('Регистрация завершена. Обычное подключение нужно проверить без кнопки.'):t('Синхронизация завершена. {0}',added?t('Новых записей: ')+added+'.':t('Новых измерений нет.')),'success');
   }catch(e){log('ERROR '+e.message);message((saved?t('История сохранена. Завершить сеанс не удалось. '):'')+connectionError(e),'error');if(++autoErrors>=3){log(t('Повторные ошибки синхронизации'));}}
-  finally{busy=false;$('progress-wrap').hidden=true;render();scheduleWatch(500);}
+  finally{busy=false;$('progress-wrap').hidden=true;render();scheduleWatch(window.x1Native?2500:500);}
 }
 function setLiveState(state){
   if(liveStatus===state)return;
