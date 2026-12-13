@@ -148,3 +148,51 @@ test('GATT operation failure marks device for cache refresh on next reconnect',a
  await d.gatt.connect();
  assert.deepEqual(calls.filter(c=>c[0]==='discoverServices'),[['discoverServices','AA:BB:CC:DD:EE:FF']]);
 });
+
+test('YE630CR requests both services, skips OS bond, maps manufacturer_name_string and uses writeValueWithResponse',async()=>{
+ const {REQUEST_DEVICE_OPTIONS}=await import('../../web/dist/devices.mjs');
+ const {YE630CR_UUID,synchronizeYe630cr}=await import('../../web/dist/ye630cr.mjs');
+ const calls=[],notify=new Map(),storage={getItem:()=>null,setItem:()=>{}};
+ const ble={
+  async initialize(){},async isEnabled(){return true;},
+  async requestDevice(o){calls.push(['select',o]);return {deviceId:'11:22:33:44:55:66',name:'Yuwell BP-YE630CR'};},
+  async isBonded(){return false;},
+  async createBond(){calls.push(['bond']);throw Error('YE630CR must not call createBond');},
+  async connect(id,cb){calls.push(['connect',id]);ble.disconnected=cb;},
+  async disconnect(){calls.push(['disconnect']);},
+  async read(id,service,char){
+   calls.push(['read',char]);
+   if(char==='00002a24-0000-1000-8000-00805f9b34fb')return new DataView(new TextEncoder().encode('YE630CR').buffer);
+   if(char==='00002a29-0000-1000-8000-00805f9b34fb')return new DataView(new TextEncoder().encode('Yuwell').buffer);
+   if(char==='00002a19-0000-1000-8000-00805f9b34fb')return new DataView(Uint8Array.from([80]).buffer);
+   return new DataView(new TextEncoder().encode('1.0').buffer);
+  },
+  async startNotifications(id,service,char,cb){notify.set(char,cb);},
+  async write(id,service,char,v){
+   const bytes=[...new Uint8Array(v.buffer,v.byteOffset,v.byteLength)];
+   calls.push(['writeWithResponse',char,bytes]);
+   if(bytes[0]===0x04){
+    notify.get(YE630CR_UUID.racp)(new DataView(Uint8Array.from([0x05,0x00,0x01,0x00]).buffer));
+    notify.get(YE630CR_UUID.racp)(new DataView(Uint8Array.from([0x06,0x00,0x01,0x01]).buffer));
+   }else if(bytes[0]===0x01){
+    const rec=Uint8Array.from([0x1e,0x78,0x00,0x50,0x00,0x5d,0x00,0xea,0x07,0x05,0x0f,0x09,0x1e,0x00,0x48,0x00,0x00,0x00,0x00]);
+    notify.get(YE630CR_UUID.measurement)(new DataView(rec.buffer));
+    notify.get(YE630CR_UUID.racp)(new DataView(Uint8Array.from([0x06,0x00,0x01,0x01]).buffer));
+   }
+  }
+ };
+ const adapter=createBluetoothAdapter(ble,{storage,cooldownMs:0,settleMs:0});
+ const d=await adapter.requestDevice(REQUEST_DEVICE_OPTIONS);
+ assert.deepEqual(calls[0],['select',{services:[UUID.service,YE630CR_UUID.service]}]);
+ assert.equal(d.name,'Yuwell BP-YE630CR');
+ const saves=[];
+ const res=await synchronizeYe630cr(d,{save:s=>saves.push(s),subscribeDelayMs:0,drainMs:5});
+ assert.ok(!calls.some(c=>c[0]==='bond'));
+ assert.ok(calls.some(c=>c[0]==='read'&&c[1]==='00002a29-0000-1000-8000-00805f9b34fb'));
+ assert.deepEqual(calls.filter(c=>c[0]==='writeWithResponse'),[
+  ['writeWithResponse',YE630CR_UUID.racp,[4,1]],
+  ['writeWithResponse',YE630CR_UUID.racp,[1,1]]
+ ]);
+ assert.equal(saves[0].slots[0].systolic,120);
+ assert.equal(res.battery_percent,80);
+});

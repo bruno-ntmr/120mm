@@ -155,6 +155,7 @@ export const english = {
   "Связь с тонометром потеряна": "Connection to monitor lost",
   "Сеанс не завершён; сохранённые записи доступны": "Session not finished; saved measurements are available",
   "Сервис Omron FE4A": "Omron FE4A service",
+  "Сервис давления BLE": "BLE Blood Pressure service",
   "Сервис сведений об устройстве": "Device information service",
   "Синхронизация": "Syncing",
   "Синхронизация…": "Syncing…",

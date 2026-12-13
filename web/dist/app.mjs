@@ -1,8 +1,8 @@
 import {t,locale,localizeMarkup} from './i18n.mjs';
 import {ownerOf,filterPeriod} from './journal-view.mjs';
 import {createJournalControls} from './journal-controls.mjs';
-import {UUID,synchronize,decodeRecord} from './protocol.mjs';
-import {observe} from './live.mjs';
+import {decodeRecord} from './protocol.mjs';
+import {REQUEST_DEVICE_OPTIONS,synchronizeDevice,observeDevice,deviceBadge} from './devices.mjs';
 import {MeasurementCycle} from './measurement-cycle.mjs';
 const measurementCycle=new MeasurementCycle();
 import {Journal,importHistory} from './store.mjs';
@@ -94,7 +94,7 @@ function render(){
   $('sync').setAttribute('aria-label',syncLabel);$('sync').setAttribute('title',syncLabel);$('sync').setAttribute('aria-busy',String(syncing));
   if(iconOnly)$('sync').innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 6.1A8 8 0 0 1 19.5 10M4.5 14a8 8 0 0 0 13.4 3.9"/></svg>';
   else $('sync').replaceChildren(document.createTextNode(syncLabel),el('span','↗'));
-  $('connection').textContent=liveController?(liveStatus==='measuring'?t('Измерение'):liveStatus==='connecting'?t('Подключение…'):liveStatus==='disconnected'?t('Нет связи'):t('На связи')):busy?t('Синхронизация'):device?'X1-G':t('Не подключён');$('connection').className='badge'+(device?' connected':'');
+  $('connection').textContent=liveController?(liveStatus==='measuring'?t('Измерение'):liveStatus==='connecting'?t('Подключение…'):liveStatus==='disconnected'?t('Нет связи'):t('На связи')):busy?t('Синхронизация'):device?deviceBadge(device):t('Не подключён');$('connection').className='badge'+(device?' connected':'');
   renderBattery();
   controls?.render(rows,firstRun);
   document.querySelector('.latest h2').textContent=controls?.period.mode==='recent'?t('Последнее измерение'):t('Последнее за период');
@@ -168,7 +168,7 @@ function drawChart(rows){
 async function choose(){
   if(selecting)return null;
   selecting=true;render();
-  try{const chosen=await navigator.bluetooth.requestDevice({filters:[{services:[UUID.service]}],optionalServices:[UUID.service,UUID.info]});
+  try{const chosen=await navigator.bluetooth.requestDevice(REQUEST_DEVICE_OPTIONS);
   device=chosen;localStorage.removeItem('x1g-autoconnect-paused');liveBattery=null;log(t('Выбрано BLE-устройство: ')+(device.name||device.id));localStorage.setItem('x1g-device-id',device.id);return device;
   }finally{selecting=false;render();}
 }
@@ -179,7 +179,8 @@ async function sync(register=false,afterMeasurement=false){
   try{localStorage.removeItem('x1g-autoconnect-paused');if(!device)await restoreDevice(false);if(!device)await choose();}catch(e){if(e.name!=='NotFoundError')message(e.message,'error');return;}
   busy=true;render();message('');$('progress').value=0;$('sync-percent').textContent='0%';$('progress-wrap').hidden=false;let added=0,saved=false;
   try{
-    const result=await synchronize(device,{register,previous:journal.checkpoint(device.id),log,progress:(s,n)=>{log(s);$('progress').value=n;$('sync-percent').textContent=`${Math.round(n)}%`;},save:data=>{added+=journal.save(data,personForSync);saved=true;selectedSource=data.device;render();},saveBackup:data=>journal.backup(device.name||device.id,data)});
+    const knownHexes=new Set(journal.state.records.filter(r=>r.protocol==='ye630cr'&&(!device?.name||r.device===device.name)).map(r=>r.hex));
+    const result=await synchronizeDevice(device,{register,previous:journal.checkpoint(device.id),knownHexes,log,progress:(s,n)=>{log(s);$('progress').value=n;$('sync-percent').textContent=`${Math.round(n)}%`;},save:data=>{added+=journal.save(data,personForSync);saved=true;selectedSource=data.device;render();},saveBackup:data=>journal.backup(device.name||device.id,data)});
     journal.completed(device.id,result.checkpoint);autoErrors=0;message(register?t('Регистрация завершена. Обычное подключение нужно проверить без кнопки.'):t('Синхронизация завершена. {0}',added?t('Новых записей: ')+added+'.':t('Новых измерений нет.')),'success');
   }catch(e){log('ERROR '+e.message);message((saved?t('История сохранена. Завершить сеанс не удалось. '):'')+connectionError(e),'error');if(++autoErrors>=3){log(t('Повторные ошибки синхронизации'));}}
   finally{busy=false;$('progress-wrap').hidden=true;render();scheduleWatch(window.x1Native?2500:500);}
@@ -202,7 +203,7 @@ async function watch(){
   busy=true;liveController=new AbortController();const controller=liveController;
   render();
   try{
-    await observe(device,{signal:controller.signal,log,onState:setLiveState,onEvent:packet=>{
+    await observeDevice(device,{signal:controller.signal,log,onState:setLiveState,onEvent:packet=>{
       const completedMeasurement=measurementCycle.accept(packet.kind);
       retryDelay=2000;
       // Battery packets can arrive between measurement packets.

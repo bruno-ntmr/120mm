@@ -1,6 +1,6 @@
 import {t,locale} from '../../web/dist/i18n.mjs';
 // Only the GATT subset consumed by the shared, tested X1-G protocol.
-const aliases={model_number_string:'00002a24-0000-1000-8000-00805f9b34fb',firmware_revision_string:'00002a26-0000-1000-8000-00805f9b34fb'};
+const aliases={model_number_string:'00002a24-0000-1000-8000-00805f9b34fb',firmware_revision_string:'00002a26-0000-1000-8000-00805f9b34fb',manufacturer_name_string:'00002a29-0000-1000-8000-00805f9b34fb'};
 const uuid=value=>aliases[value]||value.toLowerCase();
 const view=value=>new DataView(value.buffer,value.byteOffset,value.byteLength);
 const sleep=ms=>ms>0?new Promise(r=>setTimeout(r,ms)):Promise.resolve();
@@ -16,6 +16,7 @@ export function createBluetoothAdapter(ble,{storage,visible=()=>true,selectDevic
       catch(e){if(this.device.gatt.connected&&this.epoch===this.device.epoch)this.device.needsCacheRefresh=true;throw e;}
     }
     readValue(){return this.guard(()=>ble.read(this.device.id,this.service,this.id));}
+    writeValueWithResponse(value){return this.guard(()=>ble.write(this.device.id,this.service,this.id,view(value)));}
     writeValueWithoutResponse(value){return this.guard(()=>ble.writeWithoutResponse(this.device.id,this.service,this.id,view(value)));}
     async startNotifications(){
       await this.guard(()=>ble.startNotifications(this.device.id,this.service,this.id,value=>{
@@ -26,7 +27,7 @@ export function createBluetoothAdapter(ble,{storage,visible=()=>true,selectDevic
   }
   class Device extends EventTarget {
     constructor(raw){
-      super();this.id=raw.deviceId;this.name='X1-G';this.epoch=0;this.closing=Promise.resolve();this.connecting=null;
+      super();this.id=raw.deviceId;this.name=raw.name||'X1-G';this.needsBond=!/ye630cr|yuwell/i.test(this.name);this.epoch=0;this.closing=Promise.resolve();this.connecting=null;
       this.connectingEpoch=0;this.lastClosedAt=0;this.needsCacheRefresh=false;
       this.gatt={connected:false,connect:()=>this.connect(),disconnect:()=>this.disconnect(),getPrimaryService:async id=>{
         if(!this.gatt.connected)throw Error(t('Bluetooth-соединение закрыто'));
@@ -79,7 +80,7 @@ export function createBluetoothAdapter(ble,{storage,visible=()=>true,selectDevic
         await this.safeDisconnect();
         if(this.epoch!==epoch)throw Error(t('Подключение отменено'));
         if(!visible())throw Error(t('Приложение свёрнуто'));
-        if(ble.isBonded&&ble.createBond&&!await ble.isBonded(this.id).catch(()=>true)){
+        if(this.needsBond&&ble.isBonded&&ble.createBond&&!await ble.isBonded(this.id).catch(()=>true)){
           await ble.createBond(this.id,{timeout:30000});
           if(this.epoch!==epoch)throw Error(t('Подключение отменено'));
           if(!visible())throw Error(t('Приложение свёрнуто'));
@@ -95,7 +96,7 @@ export function createBluetoothAdapter(ble,{storage,visible=()=>true,selectDevic
       }
       if(this.epoch!==epoch)await this.cancel();
       let newlyBonded=false;
-      if(ble.isBonded&&ble.createBond&&!await ble.isBonded(this.id)){
+      if(this.needsBond&&ble.isBonded&&ble.createBond&&!await ble.isBonded(this.id)){
         try{await ble.createBond(this.id,{timeout:30000});newlyBonded=true;}
         catch(e){await this.safeDisconnect();throw e;}
         if(this.epoch!==epoch)await this.cancel();
@@ -122,12 +123,13 @@ export function createBluetoothAdapter(ble,{storage,visible=()=>true,selectDevic
       if(wasConnected)this.dispatchEvent(new Event('gattserverdisconnected'));
     }
   }
-  const get=raw=>{let d=devices.get(raw.deviceId);if(!d){d=new Device(raw);devices.set(d.id,d);}return d;};
+  const get=raw=>{let d=devices.get(raw.deviceId);if(!d){d=new Device(raw);devices.set(d.id,d);}else if(raw.name){d.name=raw.name;d.needsBond=!/ye630cr|yuwell/i.test(d.name);}return d;};
   return {
     async requestDevice(options){
       await initialize();if(!await ble.isEnabled())await ble.requestEnable();
+      const services=[...new Set((options.filters||[]).flatMap(f=>f.services||[]))];
       let raw;
-      try{raw=await selectDevice({services:options.filters?.[0]?.services||[]});}
+      try{raw=await selectDevice({services});}
       catch(e){if(/cancel|no device selected/i.test(e.message))throw new DOMException(t('Выбор отменён'),'NotFoundError');throw e;}
       storage?.setItem('x1-native-device-name',raw.name||'X1-G');
       return get(raw);

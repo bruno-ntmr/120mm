@@ -1,12 +1,20 @@
 import {t,locale} from './i18n.mjs';
 import {recordKey,defaultPeople,validatePeople,assignNew,removePerson} from './journal-view.mjs';
 import {decodeRecord,decodePpi,decodeSettings,unhex} from './protocol.mjs';
+import {decodeBpsMeasurement} from './ye630cr.mjs';
 export const KEY='x1g-journal-v1';
 const sourceOK=s=>typeof s==='string'&&s.length>0&&s.length<=150;
 function decodeHex(r,length,decode,i){if(!r||typeof r.hex!=='string'||r.hex.length!==length*2)throw Error(t('Некорректная запись в файле'));return decode(unhex(r.hex),i);}
+function decodeSlot(r,protocol,i){
+  if(protocol==='ye630cr'||r?.protocol==='ye630cr'){
+    if(!r||typeof r.hex!=='string'||r.hex.length<14||r.hex.length>44||r.hex.length%2!==0)throw Error(t('Некорректная запись в файле'));
+    return decodeBpsMeasurement(unhex(r.hex),i);
+  }
+  return decodeHex(r,14,decodeRecord,i);
+}
 export function normalizeSnapshot(input){
-  if(!input||!sourceOK(input.device)||!Array.isArray(input.slots)||input.slots.length>100)throw Error(t('Ожидается файл истории X1-G (.history.json)'));
-  const result={device:input.device,slots:input.slots.map((r,i)=>decodeHex(r,14,decodeRecord,i))};
+  if(!input||!sourceOK(input.device)||!Array.isArray(input.slots)||input.slots.length>200)throw Error(t('Ожидается файл истории X1-G (.history.json)'));
+  const result={device:input.device,...(input.protocol?{protocol:input.protocol}:{}),slots:input.slots.map((r,i)=>decodeSlot(r,input.protocol,i))};
   if(input.ppi_slots!==undefined){if(!Array.isArray(input.ppi_slots)||input.ppi_slots.length>30)throw Error(t('Некорректная память PPI'));result.ppi_slots=input.ppi_slots.map((r,i)=>decodeHex(r,80,decodePpi,i));}
   if(input.settings!==undefined)result.settings=decodeHex(input.settings,68,decodeSettings);
   return result;
@@ -37,8 +45,9 @@ export function importHistory(state,input){
   for(const [key,size] of [['records',14],['ppi_records',80]]){
     const rows=input[key]??[];if(!Array.isArray(rows))throw Error(t('Некорректный журнал'));
     for(const r of rows){if(!sourceOK(r?.device))throw Error(t('Некорректный источник'));
-      decodeHex(r,size,size===14?decodeRecord:decodePpi);
-      const result=mergeSnapshot(next,{device:r.device,slots:key==='records'?[r]:[],...(key==='ppi_records'?{ppi_slots:[r]}:{})});
+      if(key==='records')decodeSlot(r,r?.protocol);
+      else decodeHex(r,size,decodePpi);
+      const result=mergeSnapshot(next,{device:r.device,...(key==='records'&&r.protocol?{protocol:r.protocol}:{}),slots:key==='records'?[r]:[],...(key==='ppi_records'?{ppi_slots:[r]}:{})});
       next=result.state;added+=result.added;
     }
   }

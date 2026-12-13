@@ -23,5 +23,5 @@ test('timeout stops scan but leaves discovered devices selectable',async()=>{
  cb({device:{deviceId:'AA'}});await new Promise(r=>setTimeout(r,10));assert.equal(stops,1);assert.equal(x.events.at(-1),1);x.actions.select('AA');await promise;assert.equal(x.events.at(-1),'closed');
 });
 test('friendly names do not claim a model from generic BLE advertisement',()=>{
- assert.equal(deviceLabel({name:'X1-G'}),'Omron X1-G');assert.equal(deviceLabel({name:'BLESmart_000000ABCD'}),t('Тонометр Omron'));assert.equal(deviceLabel({}),t('Тонометр Omron'));
+ assert.equal(deviceLabel({name:'X1-G'}),'Omron X1-G');assert.equal(deviceLabel({name:'Yuwell BP-YE630CR'}),'Yuwell BP-YE630CR');assert.equal(deviceLabel({name:'BLESmart_000000ABCD'}),t('Тонометр Omron'));assert.equal(deviceLabel({}),t('Тонометр Omron'));
 });
